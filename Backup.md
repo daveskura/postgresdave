@@ -1,36 +1,27 @@
-# using mysqldump
+# Backup and restore
 
-##backup selected database
+Leave the password out of these commands and scripts. Postgres asks for it, or reads it from its own [password file](https://www.postgresql.org/docs/current/libpq-pgpass.html).
 
-	mysqldump -u [database_username] –p [database_password] [database_name] [tablename] > [database_backup_file.sql]
+## One database to a sql file
 
-	mysqldump -u database_username -p database_name > database_backup_file.sql
+	pg_dump -h localhost -U postgres -d my_database -f my_database.sql
 
-	"C:\Program Files\MySQL\MySQL Server 8.0\bin\mysqldump" -u dave -p -t  -T. ossn ossn_users --fields-terminated-by=','
+Restore it into an empty database:
 
-	mysqldump database_name -u  database_username -p > database_name-$(date +%Y%m%d).sql
+	createdb -h localhost -U postgres my_database_restored
+	psql -h localhost -U postgres -d my_database_restored -f my_database.sql
 
-	mysqldump database_name -u  database_username -p | gzip > database_name.sql.gz
-	
-##backup all databases 
-	
-	mysqldump -u database_username -p --all-databases > all_databases_backup_file.sql
+## One schema
 
-	for database in $(mysql -e 'show databases' -s --skip-column-names); do
-		mysqldump $database > "$database.sql";
-	done
+	pg_dump -h localhost -U postgres -d my_database -n my_schema -f my_schema.sql
 
+## A large database, using several jobs at once
 
-# using mysql 
+	pg_dump -h localhost -U postgres -d my_database -Fd -j 8 -v -f my_database_backup
+	pg_restore -h localhost -U postgres -d my_database_restored -Fd -j 8 -v my_database_backup
 
-## extract a table/query to a file
+## All databases
 
-	"C:\Program Files\MySQL\MySQL Server 8.0\bin\mysql" -u dave ossn -h localhost -e "SELECT * FROM ossn_users" > ossn_users.tsv
+	pg_dumpall -h localhost -U postgres -f all_databases.sql
 
-## extract a table/query to a csv file
-
-	"C:\Program Files\MySQL\MySQL Server 8.0\bin\mysql" -u dave ossn -h localhost -e "SELECT * INTO OUTFILE 'F:\\git\\mysql_basics\\ossn_users.csv' FIELDS TERMINATED BY ',' OPTIONALLY ENCLOSED BY '\"' LINES TERMINATED BY '\n' FROM ossn_users;"
-
-# using SQL
-
-	SELECT * INTO OUTFILE 'F:\\git\\mysql_basics\\ossn_users.csv' FIELDS TERMINATED BY ',' OPTIONALLY ENCLOSED BY '\"' LINES TERMINATED BY '\n' FROM ossn_users;
+On Windows, [backup.bat](backup.bat) and [restore.bat](restore.bat) do the first one.

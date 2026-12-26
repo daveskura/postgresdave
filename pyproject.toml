@@ -1,11 +1,11 @@
 [build-system]
-requires = ["hatchling","psycopg2-binary","garbledave_package"]
+requires = ["hatchling"]
 
 build-backend = "hatchling.build"
 
 [project]
 name = "postgresdave_package"
-version = "2.0.4"
+version = "2.1.0"
 dependencies = [
   'psycopg2-binary >= 2.9.5',
   'garbledave_package >= 1.0.0'
@@ -13,16 +13,39 @@ dependencies = [
 authors = [
   { name="Dave Skura", email="dskura@gmail.com" },
 ]
-description = "A wrapper for simplified Postgres usage using psycopg2."
+description = "A simple Python wrapper for Postgres: connect, run queries, and load or export csv files."
+keywords = ["postgres", "postgresql", "database", "csv", "import", "export", "sql"]
 readme = "README.md"
-requires-python = ">=3.7"
+license = "GPL-3.0-only"
+license-files = ["LICENSE"]
+requires-python = ">=3.8"
 
 classifiers = [
     "Programming Language :: Python :: 3",
-    "License :: OSI Approved :: MIT License",
     "Operating System :: OS Independent",
 ]
 
 [project.urls]
 "Homepage" = "https://github.com/daveskura/postgresdave"
+"Quick Start Guide" = "https://github.com/daveskura/postgresdave/blob/main/QuickStart.md"
+"Changelog" = "https://github.com/daveskura/postgresdave/blob/main/CHANGELOG.md"
 "Author Linkedin" = "https://www.linkedin.com/in/2166883"
+
+# only what is listed here goes in a release, so stray local files can't
+[tool.hatch.build.targets.sdist]
+only-include = [
+  "src/postgresdave_package/__init__.py",
+  "src/postgresdave_package/postgresdave.py",
+  "tests/test_connection.py",
+  "tests/test_server.py",
+  "CHANGELOG.md",
+  "QuickStart.md",
+  "methods.md",
+]
+
+[tool.hatch.build.targets.wheel]
+only-include = [
+  "src/postgresdave_package/__init__.py",
+  "src/postgresdave_package/postgresdave.py",
+]
+sources = ["src"]

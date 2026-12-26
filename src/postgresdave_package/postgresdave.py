@@ -1,94 +1,111 @@
 """
   Dave Skura, 2023
+
+  A simple wrapper on psycopg2: connect to Postgres, run queries, and load or export csv files.
 """
+import csv
+import getpass
+import locale
+import logging
 import os
-import sys
-import psycopg2 
-from datetime import *
+import re
 import time
-from garbledave_package.garbledave import garbledave 
+from datetime import datetime
+from decimal import Decimal
+
+import psycopg2
+from psycopg2.extensions import TRANSACTION_STATUS_IDLE
+from garbledave_package.garbledave import garbledave
+
+CONFIG_FILENAME = '.schemawiz_config1'
+NO_PASSWORD = 'no-password-supplied'
+NO_SCHEMA = 'no-schema-supplied'
+OLD_DEFAULT_PORT = '1532'	# up to 2.0.4 this was the default, but the port was never used
 
 def main():
-	mydb = postgres_db('new one')
-	mydb.connect()
-	mydb = postgres_db('that one')
-	mydb.connect()
-	print(mydb.dbstr())	
+	mydb = postgres_db()
+	try:
+		mydb.connect()
+		print(mydb.dbstr())
+		print(mydb.dbversion())
+	finally:
+		mydb.close()
 
-	#print(mydb.does_table_exist('projectbuckets'))
-	#mydb.enable_logging = True
-	#mydb.logquery(mydb.db_conn_dets.dbconnectionstr())
+def text_encoding(filename):
+	"""Return utf-8 when the file is valid utf-8, otherwise this computer's own encoding."""
+	try:
+		with open(filename,'r',encoding='utf-8-sig') as f:
+			while f.read(1024 * 1024):
+				pass
+		return 'utf-8-sig'
+	except UnicodeDecodeError:
+		return locale.getpreferredencoding(False)
 
-	#print('Connected to ' + mydb.dbversion())
-	#qry = """
-	#SELECT DISTINCT table_catalog as database_name, table_schema as schema 
-	#FROM INFORMATION_SCHEMA.TABLES
-	#"""
-	#print(mydb.export_query_to_str(qry,'\t'))
-
-	#mydb.load_csv_to_table('projectbuckets.tsv','projectbuckets',True,'\t')
-
-	mydb.close()	
-
-class dbconnection_details: 
-	def __init__(self,DSN): 
+class dbconnection_details:
+	def __init__(self,DSN):
 		self.DSN = DSN
-		self.DatabaseType='Postgres' 
-		self.updated='Mar 8/2023' 
+		self.DatabaseType='Postgres'
+		self.updated='Dec 25/2026'
 		self.settings_loaded_from_file = False
 
-		self.DB_USERNAME='' 
+		self.DB_USERNAME=''
 		self.DB_USERPWD=''
-		self.DB_HOST='' 
-		self.DB_PORT='' 
-		self.DB_NAME='' 
+		self.DB_HOST=''
+		self.DB_PORT=''
+		self.DB_NAME=''
 		self.DB_SCHEMA=''
 		self.loadSettingsFromFile()
 
 	def loadSettingsFromFile(self):
-		try:
-			f = open('.schemawiz_config1','r')
-			connectionstrlines = f.read()
-			f.close()
-			connectionlines = connectionstrlines.split('\n')
-			for connectionline in connectionlines:
-				connectionstr = garbledave().ungarbleit(connectionline)
-				connarr = connectionstr.split(' - ')
-				if connarr[0] == self.DSN:
-						
-					self.DB_USERNAME	= connarr[1]
-					self.DB_USERPWD		= connarr[2]
-					self.DB_HOST			= connarr[3] 
-					self.DB_PORT			= connarr[4]
-					self.DB_NAME			= connarr[5]
-					self.DB_SCHEMA		= connarr[6]
-					if self.DB_SCHEMA.strip() == '':
-						self.DB_SCHEMA = 'public'
-			
-					self.settings_loaded_from_file = True
-					break
+		"""Use the connection saved under this name, or the defaults with no password."""
+		self.settings_loaded_from_file = False
+		self.DB_USERNAME='postgres'
+		self.DB_USERPWD=NO_PASSWORD
+		self.DB_HOST='localhost'
+		self.DB_PORT='5432'
+		self.DB_NAME='postgres'
+		self.DB_SCHEMA='public'
 
-		except:
-			self.settings_loaded_from_file = False
-		
-		if not self.settings_loaded_from_file:
-			#saved connection details not found. using defaults
-			self.DB_USERNAME='postgres' 
-			self.DB_HOST='localhost' 
-			self.DB_PORT='1532' 
-			self.DB_NAME='postgres' 
-			self.DB_SCHEMA='public'		
-			self.DB_USERPWD='no-password-supplied'
+		try:
+			with open(CONFIG_FILENAME,'r',encoding=text_encoding(CONFIG_FILENAME)) as f:
+				connectionlines = f.read().splitlines()
+		except FileNotFoundError:
+			connectionlines = []
+		except OSError:
+			logging.exception('Unable to read saved database settings.')
+			connectionlines = []
+
+		# versions up to 2.0.4 added a line each time, so the last one is the newest
+		for connectionline in connectionlines:
+			connarr = garbledave().ungarbleit(connectionline).split(' - ')
+			if len(connarr) >= 7 and connarr[0] == self.DSN:
+				self.DB_USERNAME = connarr[1]
+				self.DB_USERPWD = ' - '.join(connarr[2:-4])	# the password itself may contain ' - '
+				self.DB_HOST = connarr[-4]
+				self.DB_PORT = connarr[-3]
+				self.DB_NAME = connarr[-2]
+				self.DB_SCHEMA = connarr[-1].strip() or 'public'
+				self.settings_loaded_from_file = True
 
 		return self.settings_loaded_from_file
 
 	def dbconnectionstr(self):
-		return 'usr=' + self.DB_USERNAME + '; svr=' + self.DB_HOST + '; port=' + self.DB_PORT + '; Database=' + self.DB_NAME + '; Schema=' + self.DB_SCHEMA 
+		return 'usr=' + self.DB_USERNAME + '; svr=' + self.DB_HOST + '; port=' + str(self.DB_PORT) + '; Database=' + self.DB_NAME + '; Schema=' + self.DB_SCHEMA
 
-	def saveConnectionDefaults(self,DB_USERNAME='postgres',DB_USERPWD='no-password-supplied',DB_HOST='localhost',DB_PORT='1532',DB_NAME='postgres',DB_SCHEMA='public'):
-		f = open('.schemawiz_config1','a')
-		f.write(garbledave().garbleit(self.DSN + ' - ' + DB_USERNAME + ' - ' + DB_USERPWD + ' - ' + DB_HOST + ' - ' + DB_PORT + ' - ' + DB_NAME + ' - ' + DB_SCHEMA) + '\n')
-		f.close()
+	def saveConnectionDefaults(self,DB_USERNAME='postgres',DB_USERPWD=NO_PASSWORD,DB_HOST='localhost',DB_PORT='5432',DB_NAME='postgres',DB_SCHEMA='public'):
+		"""Save these details under this connection's name, replacing any saved before."""
+		saved_lines = []
+		try:
+			with open(CONFIG_FILENAME,'r',encoding=text_encoding(CONFIG_FILENAME)) as f:
+				for line in f.read().splitlines():
+					if line and garbledave().ungarbleit(line).split(' - ',1)[0] != self.DSN:
+						saved_lines.append(line)
+		except FileNotFoundError:
+			pass
+
+		saved_lines.append(garbledave().garbleit(' - '.join([self.DSN,DB_USERNAME,DB_USERPWD,DB_HOST,str(DB_PORT),DB_NAME,DB_SCHEMA])))
+		with open(CONFIG_FILENAME,'w',encoding='utf-8') as f:
+			f.write('\n'.join(saved_lines) + '\n')
 
 		self.loadSettingsFromFile()
 
@@ -99,10 +116,10 @@ class tfield:
 		self.data_type = ''
 		self.Need_Quotes = ''
 		self.ordinal_position = -1
-		self.comment = '' # dateformat in csv [%Y/%m/%d]
+		self.comment = '' # dateformat in csv [YYYY/MM/DD]
 
 class postgres_db:
-	def __init__(self,DSN='default',DB_USERPWD='no-password-supplied',DB_SCHEMA='no-schema-supplied'):
+	def __init__(self,DSN='default',DB_USERPWD=NO_PASSWORD,DB_SCHEMA=NO_SCHEMA):
 		self.DSN = DSN
 
 		self.delimiter = ''
@@ -112,11 +129,12 @@ class postgres_db:
 		self.db_conn_dets = dbconnection_details(self.DSN)
 		self.dbconn = None
 		self.cur = None
+		self.loading = False	# True while a csv load has uncommitted changes
 
-		if DB_USERPWD != 'no-password-supplied':
+		if DB_USERPWD != NO_PASSWORD:
 			self.db_conn_dets.DB_USERPWD = DB_USERPWD			#if you pass in a password it overwrites the stored pwd
 
-		if DB_SCHEMA != 'no-schema-supplied':
+		if DB_SCHEMA != NO_SCHEMA:
 			self.db_conn_dets.DB_SCHEMA = DB_SCHEMA			#if you pass in a schema it overwrites the stored schema
 
 	def getbetween(self,srch_str,chr_strt,chr_end,srch_position=0):
@@ -132,49 +150,31 @@ class postgres_db:
 				break
 			if (foundit > 0):
 				string_of_interest += srch_str[i]
-			
+
 		return string_of_interest[1:]
 
 	def getfielddefs(self,schema,tablename):
 		tablefields = []
 		sql = """
-		SELECT 
-				column_name
-				,data_type
-				,Need_Quotes
-				,ordinal_position    
-				,column_comment
-
-		FROM (
-				select
-						isc.table_schema
-						,isc.table_name
-						,isc.column_name
-						,isc.data_type
-						,CASE 
-								WHEN isc.data_type in ('"char"','anyarray','ARRAY','character','character varying','name','text','') THEN 'QUOTE'
-								WHEN isc.data_type in ('date','timestamp with time zone','timestamp without time zone') THEN 'QUOTE'
-								ELSE
-										'NO QUOTE'
-						END as Need_Quotes
-						,isc.ordinal_position    
-				 FROM information_schema.columns isc
-				 WHERE  upper(isc.table_catalog) = upper('""" + self.db_conn_dets.DB_NAME + """') and 
-								upper(isc.table_schema) = upper('""" + schema + """') and
-								upper(isc.table_name) = upper('""" + tablename + """') 
-				 ) main LEFT JOIN (
-						SELECT c.table_schema,c.table_name, c.column_name,pgd.description as column_comment
-						FROM pg_catalog.pg_statio_all_tables as st
-								inner join pg_catalog.pg_description pgd on (pgd.objoid = st.relid)
-								inner join information_schema.columns c on (
-										pgd.objsubid   = c.ordinal_position and
-										c.table_schema = st.schemaname and
-										c.table_name   = st.relname)
-				) col_comments USING (table_schema,table_name, column_name)
-		ORDER BY ordinal_position
+		SELECT isc.column_name
+				,isc.data_type
+				,CASE
+						WHEN isc.data_type in ('"char"','anyarray','ARRAY','character','character varying','name','text','') THEN 'QUOTE'
+						WHEN isc.data_type in ('date','timestamp with time zone','timestamp without time zone') THEN 'QUOTE'
+						ELSE
+								'NO QUOTE'
+				END as Need_Quotes
+				,isc.ordinal_position
+				,pg_catalog.col_description(cls.oid,isc.ordinal_position::int) as column_comment
+		FROM information_schema.columns isc
+				INNER JOIN pg_catalog.pg_namespace nsp ON (nsp.nspname = isc.table_schema)
+				INNER JOIN pg_catalog.pg_class cls ON (cls.relnamespace = nsp.oid and cls.relname = isc.table_name)
+		WHERE upper(isc.table_schema) = upper(%s) and
+				upper(isc.table_name) = upper(%s)
+		ORDER BY isc.ordinal_position
 		"""
-		data = self.query(sql)
-		for row in data:
+		self.execute(sql,(schema,tablename))
+		for row in self.cur.fetchall():
 			fld = tfield()
 			fld.table_name = tablename
 			fld.column_name = row[0]
@@ -188,7 +188,7 @@ class postgres_db:
 		return tablefields
 
 	def dbstr(self):
-		return 'usr=' + self.db_conn_dets.DB_USERNAME + '; svr=' + self.db_conn_dets.DB_HOST + '; port=' + self.db_conn_dets.DB_PORT + '; Database=' + self.db_conn_dets.DB_NAME + '; Schema=' + self.db_conn_dets.DB_SCHEMA 
+		return self.db_conn_dets.dbconnectionstr()
 
 	def dbversion(self):
 		return self.queryone('SELECT VERSION()')
@@ -241,38 +241,37 @@ class postgres_db:
 			start_dtm = startdy + ' ' + starttm
 			preline = start_dtm + '\nduration=' + str(duration) + '\n'
 
-			log_contents=''
+			# the query has already run, so a logging problem must not look like a failed query
 			try:
-				f = open('.querylog','r')
-				log_contents = f.read()
-				f.close()
-			except:
-				pass
+				logs = []
+				if os.path.exists('.querylog'):
+					with open('.querylog','r',encoding='utf-8',errors='replace') as f:
+						logs = f.read().splitlines()
 
-			logs = log_contents.splitlines()
-			
-			logs.insert(0,preline + logline + '\n ------------ ')
-			f = open('.querylog','w+')
-			numlines = 0
-			for line in logs:
-				numlines += 1
-				f.write(line + '\n')
-				if numlines > self.max_loglines:
-					break
+				logs.insert(0,preline + logline + '\n ------------ ')
+				with open('.querylog','w',encoding='utf-8',errors='replace') as f:
+					for line in logs[:self.max_loglines + 1]:
+						f.write(line + '\n')
+			except OSError:
+				logging.exception('Unable to write to .querylog')
 
-			f.close()
+	def savepwd(self,pwd):
+		"""Change the password and save it with the rest of the current connection details."""
+		dets = self.db_conn_dets
+		self.saveConnectionDefaults(dets.DB_USERNAME,pwd,dets.DB_HOST,dets.DB_PORT,dets.DB_NAME,dets.DB_SCHEMA)
 
 	def saveConnectionDefaults(self,DB_USERNAME,DB_USERPWD,DB_HOST,DB_PORT,DB_NAME,DB_SCHEMA='public'):
 		self.db_conn_dets.saveConnectionDefaults(DB_USERNAME,DB_USERPWD,DB_HOST,DB_PORT,DB_NAME,DB_SCHEMA)
 
 	def useConnectionDetails(self,DB_USERNAME,DB_USERPWD,DB_HOST,DB_PORT,DB_NAME,DB_SCHEMA='public'):
-
+		"""Connect with these details without saving them."""
+		self.close()	# otherwise an open connection to another database would still be used
 		self.db_conn_dets.DB_USERNAME = DB_USERNAME
-		self.db_conn_dets.DB_USERPWD = DB_USERPWD			
-		self.db_conn_dets.DB_HOST = DB_HOST				
-		self.db_conn_dets.DB_PORT = DB_PORT				
-		self.db_conn_dets.DB_NAME = DB_NAME					
-		self.db_conn_dets.DB_SCHEMA = DB_SCHEMA		
+		self.db_conn_dets.DB_USERPWD = DB_USERPWD
+		self.db_conn_dets.DB_HOST = DB_HOST
+		self.db_conn_dets.DB_PORT = DB_PORT
+		self.db_conn_dets.DB_NAME = DB_NAME
+		self.db_conn_dets.DB_SCHEMA = DB_SCHEMA
 		self.connect()
 
 	def is_an_int(self,prm):
@@ -281,56 +280,40 @@ class postgres_db:
 					return True
 				else:
 					return False
-			except:
+			except (TypeError,ValueError,OverflowError):
 					return False
 
 	def export_query_to_str(self,qry,szdelimiter=','):
 		self.execute(qry)
-		f = ''
-		sz = ''
-		for k in [i[0] for i in self.cur.description]:
-			sz += k + szdelimiter
-		f += sz[:-1] + '\n'
-
+		lines = [szdelimiter.join([i[0] for i in self.cur.description])]
 		for row in self.cur:
-			sz = ''
-			for i in range(0,len(self.cur.description)):
-				sz += str(row[i])+ szdelimiter
+			lines.append(szdelimiter.join([str(val) for val in row]))
 
-			f += sz[:-1] + '\n'
+		return '\n'.join(lines) + '\n'
 
-		return f
+	def export_query_to_csv(self,qry,csv_filename,szdelimiter=',',encoding='utf-8'):
+		"""Write query results to a file, quoting values only where the csv format needs it.
 
-	def export_query_to_csv(self,qry,csv_filename,szdelimiter=','):
+		Use encoding='utf-8-sig' for files that will be opened in Excel.
+		"""
 		self.execute(qry)
-		f = open(csv_filename,'w')
-		sz = ''
-		for k in [i[0] for i in self.cur.description]:
-			sz += k + szdelimiter
-		f.write(sz[:-1] + '\n')
+		hdrs = [i[0] for i in self.cur.description]
+		with open(csv_filename,'w',newline='',encoding=encoding) as f:
+			if len(szdelimiter) == 1:
+				writer = csv.writer(f,delimiter=szdelimiter,lineterminator=os.linesep)
+				writer.writerow(hdrs)
+				for row in self.cur:
+					writer.writerow([str(val) for val in row])
+			else:	# the csv module only supports single character delimiters
+				f.write(szdelimiter.join(hdrs) + os.linesep)
+				for row in self.cur:
+					f.write(szdelimiter.join([str(val) for val in row]) + os.linesep)
 
-		for row in self.cur:
-			sz = ''
-			for i in range(0,len(self.cur.description)):
-				sz += str(row[i])+ szdelimiter
-
-			f.write(sz[:-1] + '\n')
-				
-
-	def export_table_to_csv(self,csvfile,tblname,szdelimiter=','):
+	def export_table_to_csv(self,csvfile,tblname,szdelimiter=',',encoding='utf-8'):
 		if not self.does_table_exist(tblname):
 			raise Exception('Table does not exist.  Create table first')
 
-		this_schema = tblname.split('.')[0]
-		try:
-			this_table = tblname.split('.')[1]
-		except:
-			this_schema = self.db_conn_dets.DB_SCHEMA
-			this_table = tblname.split('.')[0]
-
-		qualified_table = this_schema + '.' + this_table
-
-		self.export_query_to_csv('SELECT * FROM ' + qualified_table,csvfile,szdelimiter)
+		self.export_query_to_csv('SELECT * FROM ' + self.qualified_name(tblname),csvfile,szdelimiter,encoding)
 
 	def handledblquotes(self,rowwithquotes):
 		newstr = ''
@@ -339,9 +322,9 @@ class postgres_db:
 		for i in range (0,len(rowwithquotes)):
 			if rowwithquotes[i] == '"':
 				quotecount += 1
-			
+
 			if (quotecount % 2) == 1:
-				cvtmode = True 
+				cvtmode = True
 			else:
 				cvtmode = False
 
@@ -349,207 +332,285 @@ class postgres_db:
 				newstr += self.delimiter_replace
 			elif rowwithquotes[i] != '"':
 				newstr += rowwithquotes[i]
-			
+
 		return newstr
 
+	def split_table_name(self,tblname):
+		"""Return (schema, table), using the connection's schema when none is given."""
+		schema, table = self.db_conn_dets.DB_SCHEMA, tblname
+		if '.' in tblname:
+			schema, table = tblname.split('.',1)
+		return schema.strip('"'), table.strip('"')
 
-	def load_csv_to_table(self,csvfile,tblname,withtruncate=True,szdelimiter=',',fields='',withextrafields={}):
+	def qualified_name(self,tblname):
+		"""Return the table name as it goes in the SQL, with its schema."""
+		return tblname if '.' in tblname else self.db_conn_dets.DB_SCHEMA + '.' + tblname
+
+	def read_csv_rows(self,f,szdelimiter):
+		"""Yield (line number, values) for each non blank row."""
+		if len(szdelimiter) == 1:
+			reader = csv.reader(f,delimiter=szdelimiter,skipinitialspace=True)
+			for row in reader:
+				if any(val.strip() for val in row):
+					yield reader.line_num, row
+		else:	# the csv module only supports single character delimiters
+			for linenbr, line in enumerate(f,1):
+				if line.strip() != '':
+					yield linenbr, line.rstrip('\r\n').split(szdelimiter)
+
+	def match_column(self,hdr,table_fields):
+		"""Find the table column for a csv heading, or None."""
+		hdr = hdr.strip()
+		with_digits = ''.join([ch for ch in hdr.replace(' ','_') if ch == '_' or (ch.isascii() and ch.isalnum())])
+		for name in (hdr, with_digits, self.clean_column_name(hdr)):
+			for fld in table_fields:
+				if fld.column_name == name:
+					return fld
+			for fld in table_fields:
+				if name != '' and fld.column_name.lower() == name.lower():
+					return fld
+		return None
+
+	def csv_value(self,text,fld):
+		"""Convert csv text to the value to insert into this column."""
+		val = text.strip()
+		if val.lower() in ('none','null'):
+			return None
+
+		data_type = fld.data_type.lower() if fld else ''
+		if fld is None or data_type in ('"char"','character','character varying','name','text'):
+			return val
+		if val == '':
+			return None
+		if data_type in ('smallint','integer','bigint') and re.fullmatch(r'[+-]?([0-9]+\.[0-9]*|\.[0-9]+|[0-9]+(?=[eE]))([eE][+-]?[0-9]{1,2})?',val):
+			return Decimal(val)	# Postgres takes 5.0 for a whole number column, but not '5.0'
+		return val
+
+	def date_format(self,fld):
+		"""Return the csv date format from a column comment such as [DD/MM/YYYY], or ''."""
+		data_type = fld.data_type.lower() if fld else ''
+		if data_type == 'date' or data_type.startswith('timestamp'):
+			found = re.search(r'\[([^\]]*YY[^\]]*)\]',fld.comment or '',re.IGNORECASE)
+			if found:
+				dt_fmt = found.group(1).strip()
+				# Postgres already reads timestamps written year first
+				if data_type == 'date' or not re.match(r'YYYY[-/]MM[-/]DD',dt_fmt,re.IGNORECASE):
+					return dt_fmt
+		return ''
+
+	def load_csv_to_table(self,csvfile,tblname,withtruncate=True,szdelimiter=',',fields='',withextrafields={},encoding=None):
+		"""Load a csv file with a heading row into an existing table.
+
+		withtruncate replaces the existing rows.  The load is one transaction, so if any row
+		fails the table is left as it was.
+		"""
 		self.delimiter = szdelimiter
-		this_schema = tblname.split('.')[0]
-		try:
-			this_table = tblname.split('.')[1]
-		except:
-			this_schema = self.db_conn_dets.DB_SCHEMA
-			this_table = tblname.split('.')[0]
-
-		qualified_table = this_schema + '.' + this_table
-		table_fields = self.getfielddefs(this_schema,this_table)
 
 		if not self.does_table_exist(tblname):
 			raise Exception('Table does not exist.  Create table first')
 
-		if withtruncate:
-			self.execute('TRUNCATE TABLE ' + qualified_table)
+		table_fields = self.getfielddefs(*self.split_table_name(tblname))
+		extravalues = list(withextrafields.values())
 
-		f = open(csvfile,'r')
-		hdrs = f.read(1000).split('\n')[0].strip().split(szdelimiter)
-		f.close()		
+		if encoding is None:
+			encoding = text_encoding(csvfile)
 
-		isqlhdr = 'INSERT INTO ' + qualified_table + '('
+		# check the whole file before changing the table
+		with open(csvfile,'r',newline='',encoding=encoding) as f:
+			rows = self.read_csv_rows(f,szdelimiter)
+			_, hdrs = next(rows,(0,None))
+			if hdrs is None:
+				raise ValueError(csvfile + ' is empty')
+			for linenbr, row in rows:
+				if len(row) > len(hdrs):
+					raise ValueError(csvfile + ' line ' + str(linenbr) + ' has ' + str(len(row)) + ' values but the heading has ' + str(len(hdrs)))
 
 		if fields != '':
-			isqlhdr += fields	+ ') VALUES '	
+			column_sql = fields
+			fields_by_name = {fld.column_name.lower(): fld for fld in table_fields}
+			columns = [fields_by_name.get(name.strip().strip('"').lower()) for name in fields.split(',')]
+			if len(columns) != len(extravalues) + len(hdrs):
+				raise ValueError('fields names ' + str(len(columns)) + ' columns but there are ' + str(len(extravalues) + len(hdrs)) + ' values in each row')
 		else:
-			for i in range(0,len(hdrs)):
-				isqlhdr += self.clean_column_name(hdrs[i]) + ','
-			isqlhdr = isqlhdr[:-1] + ') VALUES '
+			names = list(withextrafields) + hdrs
+			columns = [self.match_column(name,table_fields) for name in names]
+			missing = [name for name, fld in zip(names,columns) if fld is None]
+			if missing:
+				raise ValueError('No matching column in ' + tblname + ' for: ' + ', '.join(missing))
+			column_sql = ','.join(['"' + fld.column_name.replace('"','""') + '"' for fld in columns])
 
-		skiprow1 = 0
-		batchcount = 0
-		ilines = ''
+		# date columns can hold their csv date format in the column comment, such as [DD/MM/YYYY]
+		formats = [self.date_format(fld) for fld in columns]
+		placeholders = []
+		for fld, dt_fmt in zip(columns,formats):
+			if not dt_fmt:
+				placeholders.append('%s')
+			elif fld.data_type.lower() == 'date':
+				placeholders.append('to_date(%s,%s)')
+			else:
+				placeholders.append('to_timestamp(%s,%s)')
 
-		with open(csvfile) as myfile:
-			for line in myfile:
-				if line.strip()!='':
-					if skiprow1 == 0:
-						skiprow1 = 1
-					else:
-						batchcount += 1
-						unquotedline = self.handledblquotes(line.rstrip("\n"))
-						row = unquotedline.split(szdelimiter)
-						missingfldcount = len(hdrs) - len(row)
-						for x in range(0,missingfldcount):
-							row.append('NULL')
+		# a % in a name would otherwise be taken for a placeholder
+		isqlhdr = ('INSERT INTO ' + self.qualified_name(tblname) + '(' + column_sql + ') VALUES ').replace('%','%%')
+		rowsql = '(' + ','.join(placeholders) + ')'
 
-						newline = "("
-						for var in withextrafields:
-							newline += "'" + withextrafields[var]  + "',"
+		# If the caller already has a transaction open, or turned autocommit off, only the load
+		# is undone when it fails, and the commit is left to them.
+		own_transaction = self.dbconn.info.transaction_status == TRANSACTION_STATUS_IDLE
+		try:
+			self.execute('BEGIN' if own_transaction else 'SAVEPOINT postgresdave_load')
+			self.loading = True
 
-						for j in range(0,len(row)):
-							if row[j].lower() == 'none' or row[j].lower() == 'null':
-								newline += "NULL,"
-							else:
-								if table_fields[j].data_type.strip().lower() == 'date':
-									dt_fmt = self.getbetween(table_fields[j].comment,'[',']')
-									if dt_fmt.strip() != '':
-										newline += "to_date('" + self.clean_text(row[j]) + "','" + dt_fmt + "'),"
-									else:
-										newline += "'" + self.clean_text(row[j]) + "',"
+			if withtruncate:
+				self.execute('TRUNCATE TABLE ' + self.qualified_name(tblname))
 
-								elif table_fields[j].data_type.strip().lower() == 'timestamp':
-									dt_fmt = self.getbetween(table_fields[j].comment,'[',']')
-									if dt_fmt.strip() != '':
-										newline += "to_timestamp('" + self.clean_text(row[j]) + "','" + dt_fmt + "'),"
-									else:
-										newline += "'" + self.clean_text(row[j]) + "',"
+			rowcount = 0
+			params = []
+			with open(csvfile,'r',newline='',encoding=encoding) as f:
+				rows = self.read_csv_rows(f,szdelimiter)
+				next(rows)
+				for _, row in rows:
+					row = row + ['NULL'] * (len(hdrs) - len(row))	# values missing from the end of a line
+					values = extravalues + [self.csv_value(val,fld) for val, fld in zip(row,columns[len(extravalues):])]
+					for val, dt_fmt in zip(values,formats):
+						params.append(val)
+						if dt_fmt:
+							params.append(dt_fmt)
+					rowcount += 1
+					if rowcount == 500:
+						self.execute(isqlhdr + ','.join([rowsql] * rowcount),params)
+						rowcount = 0
+						params = []
 
-								elif table_fields[j].Need_Quotes == 'QUOTE':
-									newline += "'" + self.clean_text(row[j]).replace("'",'').replace('"','') + "',"
-								else:
-									val = self.clean_text(row[j]).replace("'",'').replace('"','')
-									if val == '':
-										newline += "NULL,"
-									else:
-										newline += val + ","
+			if rowcount > 0:
+				self.execute(isqlhdr + ','.join([rowsql] * rowcount),params)
 
-							
-						ilines += newline[:-1] + '),'
-						
-						if batchcount > 500:
-							qry = isqlhdr + ilines[:-1]
-							batchcount = 0
-							ilines = ''
-							#print(qry)
-							#sys.exit(0)
-							self.execute(qry)
+			self.execute('COMMIT' if own_transaction else 'RELEASE SAVEPOINT postgresdave_load')
+		except Exception:
+			self.undo_load(own_transaction)
+			raise
+		except BaseException:
+			# Ctrl+C.  Postgres rolls back when the connection is dropped.
+			self.close()
+			raise
+		finally:
+			self.loading = False
 
-		if batchcount > 0:
-			qry = isqlhdr + ilines[:-1]
-			batchcount = 0
-			ilines = ''
-			self.execute(qry)
+	def undo_load(self,own_transaction):
+		"""Roll back a failed load."""
+		try:
+			self.cur.execute('ROLLBACK' if own_transaction else 'ROLLBACK TO SAVEPOINT postgresdave_load')
+		except Exception:
+			# the connection is gone or unusable; Postgres rolls back when it is dropped
+			self.close()
 
 	def does_table_exist(self,tblname):
 		# tblname may have a schema prefix like public.sales
 		#		or not... like sales
-
-		try:
-			this_schema = tblname.split('.')[0]
-			this_table = tblname.split('.')[1]
-		except:
-			this_schema = self.db_conn_dets.DB_SCHEMA
-			this_table = tblname.split('.')[0]
-
-		sql = """
-			SELECT count(*)  
+		self.execute("""
+			SELECT count(*)
 			FROM information_schema.tables
-			WHERE upper(table_schema) = upper('""" + this_schema + """') and upper(table_name) = upper('""" + this_table + "')"
-		
-		if self.queryone(sql) == 0:
-			return False
-		else:
-			return True
+			WHERE upper(table_schema) = upper(%s) and upper(table_name) = upper(%s)
+			""",self.split_table_name(tblname))
+		return self.cur.fetchone()[0] > 0
 
 	def close(self):
-		if self.dbconn:
-			self.dbconn.close()
+		"""Close the connection.  It is safe to call when not connected."""
+		dbconn = self.dbconn
+		self.dbconn = None
+		self.cur = None
+		if dbconn:
+			dbconn.close()
 
 	def ask_for_database_details(self):
 		print('Asking about DSN: ' +  self.DSN)
 		self.db_conn_dets.DB_HOST = input('DB_HOST (localhost): ') or 'localhost'
-		self.db_conn_dets.DB_PORT = input('DB_PORT (1532): ') or '1532'
+		self.db_conn_dets.DB_PORT = input('DB_PORT (5432): ') or '5432'
 		self.db_conn_dets.DB_NAME = input('DB_NAME (postgres): ') or 'postgres'
 		self.db_conn_dets.DB_SCHEMA = input('DB_SCHEMA (public): ') or 'public'
 		self.db_conn_dets.DB_USERNAME = input('DB_USERNAME (postgres): ') or 'postgres'
-		self.db_conn_dets.DB_USERPWD = input('DB_USERPWD: ') or 'removed'
+		self.db_conn_dets.DB_USERPWD = getpass.getpass('DB_USERPWD: ')
 
-	def connect(self):
-		connects_entered = False
-
-		if self.db_conn_dets.DB_USERPWD == 'no-password-supplied':
-			self.ask_for_database_details()
-
-			connects_entered = True
-
-		p_options = "-c search_path=" + self.db_conn_dets.DB_SCHEMA
-		try:
-			if not self.dbconn:
-				self.dbconn = psycopg2.connect(
-						host=self.db_conn_dets.DB_HOST,
-						database=self.db_conn_dets.DB_NAME,
-						user=self.db_conn_dets.DB_USERNAME,
-						password=self.db_conn_dets.DB_USERPWD,
-						options=p_options
-				)
-				self.dbconn.set_session(autocommit=True)
-				self.cur = self.dbconn.cursor()
-
-				# only if successful connect after user prompted and got Y do we save pwd
-				if connects_entered:
-					user_response_to_save = input('Save this password locally? (y/n) :')
-					if user_response_to_save.upper()[:1] == 'Y':
-						self.saveConnectionDefaults(self.db_conn_dets.DB_USERNAME,self.db_conn_dets.DB_USERPWD,self.db_conn_dets.DB_HOST,self.db_conn_dets.DB_PORT,self.db_conn_dets.DB_NAME,self.db_conn_dets.DB_SCHEMA)
-
-		except Exception as e:
-			if self.db_conn_dets.settings_loaded_from_file:
-				os.remove('.schemawiz_config1')
-
-			raise Exception(str(e))
-
-	def query(self,qry):
-		if not self.dbconn:
+	def _ensure_connected(self):
+		"""Open a connection when there is none, or the last one was lost."""
+		if self.dbconn is None or self.dbconn.closed:
+			if self.loading:
+				raise RuntimeError('The connection was lost while loading, so no rows were changed')
 			self.connect()
 
+	def connect(self):
+		if self.dbconn and not self.dbconn.closed:
+			return
+
+		connects_entered = False
+		if self.db_conn_dets.DB_USERPWD == NO_PASSWORD:
+			self.ask_for_database_details()
+			connects_entered = True
+
+		schema = self.db_conn_dets.DB_SCHEMA.replace('\\','\\\\').replace(' ','\\ ')
+		try:
+			self.dbconn = psycopg2.connect(
+					host=self.db_conn_dets.DB_HOST,
+					port=int(self.db_conn_dets.DB_PORT or 5432),
+					database=self.db_conn_dets.DB_NAME,
+					user=self.db_conn_dets.DB_USERNAME,
+					password=self.db_conn_dets.DB_USERPWD,
+					options='-c search_path=' + schema
+			)
+			self.dbconn.set_session(autocommit=True)
+			self.cur = self.dbconn.cursor()
+		except Exception as e:
+			self.close()
+			if connects_entered:
+				self.db_conn_dets.DB_USERPWD = NO_PASSWORD	# ask again next time
+			msg = str(e)
+			if str(self.db_conn_dets.DB_PORT) == OLD_DEFAULT_PORT:
+				msg += '\nThe port is ' + OLD_DEFAULT_PORT + '. postgresdave 2.0.4 and earlier ignored it and used 5432, so try port 5432.'
+			raise Exception(msg) from e
+
+		# only offer to save details that worked
+		if connects_entered:
+			user_response_to_save = input('Save this password locally? (y/n) :')
+			if user_response_to_save.strip().upper()[:1] == 'Y':
+				dets = self.db_conn_dets
+				self.saveConnectionDefaults(dets.DB_USERNAME,dets.DB_USERPWD,dets.DB_HOST,dets.DB_PORT,dets.DB_NAME,dets.DB_SCHEMA)
+
+	def query(self,qry):
 		self.execute(qry)
-		all_rows_of_data = self.cur.fetchall()
-		return all_rows_of_data
+		return self.cur.fetchall()
 
 	def commit(self):
-		self.dbconn.commit()
+		"""Commit a transaction you started.  Otherwise each statement is already committed."""
+		if self.dbconn is None or self.dbconn.closed:
+			return
+		if not self.dbconn.autocommit:
+			self.dbconn.commit()
+		elif self.dbconn.info.transaction_status != TRANSACTION_STATUS_IDLE:
+			self.execute('COMMIT')	# psycopg2's own commit() does nothing when autocommit is on
 
-
-	def execute(self,qry):
+	def execute(self,qry,params=None):
+		"""Run a query.  Pass values for %s placeholders in params."""
 		try:
 			begin_at = time.time() * 1000
-			if not self.dbconn:
-				self.connect()
-			self.cur.execute(qry)
+			self._ensure_connected()
+			self.cur.execute(qry,params)
 			end_at = time.time() * 1000
-			duration = end_at - begin_at
-			self.logquery(qry,duration)
 		except Exception as e:
-			raise Exception("SQL ERROR:\n\n" + str(e))
+			raise Exception("SQL ERROR:\n\n" + str(e)) from e
+
+		self.logquery(qry,end_at - begin_at)
 
 	def queryone(self,select_one_fld):
+		"""Return the first value of the first row.  Raises an exception if there are no rows."""
+		self.execute(select_one_fld)
 		try:
-			if not self.dbconn:
-				self.connect()
-			self.execute(select_one_fld)
 			retval=self.cur.fetchone()
-			return retval[0]
 		except Exception as e:
-			raise Exception("SQL ERROR:\n\n" + str(e))
+			raise Exception("SQL ERROR:\n\n" + str(e)) from e
+
+		if retval is None:
+			raise Exception("SQL ERROR:\n\nThe query returned no rows")
+		return retval[0]
 
 if __name__ == '__main__':
 	main()
-
